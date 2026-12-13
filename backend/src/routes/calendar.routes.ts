@@ -65,9 +65,8 @@ router.get('/status', async (req: Request, res: Response) => {
 
         const { data, error } = await supabaseAdmin
             .from('calendar_connections')
-            .select('provider, email, created_at')
+            .select('provider, email, created_at, connected_at')
             .eq('user_id', user.id)
-            .eq('provider', 'google')
             .single();
 
         if (error && error.code !== 'PGRST116') { // PGRST116 = not found
@@ -76,7 +75,11 @@ router.get('/status', async (req: Request, res: Response) => {
 
         res.json({
             connected: !!data,
-            connection: data || null
+            connection: data ? {
+                ...data,
+                provider: data.provider || 'google',
+                created_at: data.created_at || data.connected_at
+            } : null
         });
 
     } catch (error) {
@@ -129,13 +132,17 @@ router.get('/events', async (req: Request, res: Response) => {
 
         res.json({ events });
 
-    } catch (error) {
+    } catch (error: any) {
+        if (error?.message === 'CALENDAR_DISCONNECTED') {
+            return res.status(401).json({ error: 'CALENDAR_DISCONNECTED', message: 'Google Calendar is not connected. Please reconnect.' });
+        }
         console.error('Error fetching events:', error);
         res.status(500).json({ error: 'Failed to fetch events' });
     }
 });
 
 // Create event
+
 router.post('/events', async (req: Request, res: Response) => {
     try {
         const authHeader = req.headers.authorization;

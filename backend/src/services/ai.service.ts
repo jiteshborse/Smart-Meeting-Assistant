@@ -4,17 +4,24 @@ import { z } from 'zod';
 
 dotenv.config();
 
-// Initialize Gemini
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
-const model = genAI.getGenerativeModel({
-    model: process.env.GEMINI_MODEL || 'gemini-2.0-flash',
+const MODEL_NAME = process.env.GEMINI_MODEL || 'gemini-2.0-flash';
+
+const jsonModel = genAI.getGenerativeModel({
+    model: MODEL_NAME,
     generationConfig: {
         temperature: 0.2,
-        responseMimeType: 'application/json', // Forces Gemini to output pure JSON
+        responseMimeType: 'application/json',
     }
 });
 
-// Type definitions for AI responses
+const textModel = genAI.getGenerativeModel({
+    model: MODEL_NAME,
+    generationConfig: {
+        temperature: 0.4,
+    }
+});
+
 export interface SummaryResponse {
     executive: string;
     detailed: string;
@@ -53,7 +60,17 @@ export interface AIAnalysisResult {
     suggestedTitle?: string;
 }
 
-// Relaxed validation schemas — accept what Gemini gives us
+export interface TranscribedSegment {
+    speaker: string;
+    text: string;
+    timestampOffset: number;
+}
+
+export interface AudioTranscriptionResult {
+    segments: TranscribedSegment[];
+    analysis: AIAnalysisResult;
+}
+
 const SummarySchema = z.object({
     executive: z.string().min(1),
     detailed: z.string().min(1),
@@ -92,11 +109,22 @@ const AIAnalysisSchema = z.object({
     suggestedTitle: z.string().optional()
 });
 
+const AudioTranscriptionSchema = z.object({
+    segments: z.array(z.object({
+        speaker: z.string().default('Speaker 1'),
+        text: z.string(),
+        timestampOffset: z.number().nonnegative().default(0),
+    })),
+    analysis: AIAnalysisSchema,
+});
+
 export class AIService {
     private model: GenerativeModel;
+    private chatModel: GenerativeModel;
 
     constructor() {
-        this.model = model;
+        this.model = jsonModel;
+        this.chatModel = textModel;
     }
 
     private buildPrompt(transcript: string): string {
@@ -151,67 +179,113 @@ IMPORTANT RULES:
     }
 
     async analyzeMeeting(transcript: string): Promise<AIAnalysisResult> {
-        console.log('[AI] Starting analysis, transcript length:', transcript.length);
-        console.log('[AI] Using model:', process.env.GEMINI_MODEL || 'gemini-2.0-flash');
-        console.log('[AI] API Key present:', !!process.env.GEMINI_API_KEY);
+        const prompt = this.buildPrompt(transcript);
+        const result = await this.model.generateContent(prompt);
+        const text = (await result.response).text();
 
+        let parsed: any;
         try {
-            const prompt = this.buildPrompt(transcript);
-
-            console.log('[AI] Calling Gemini API...');
-            const result = await this.model.generateContent(prompt);
-            const response = await result.response;
-            const text = response.text();
-
-            console.log('[AI] Got response, length:', text.length);
-            console.log('[AI] Response preview:', text.substring(0, 200));
-
-            // Parse the JSON — responseMimeType ensures it's pure JSON
-            let parsed: any;
-            try {
-                parsed = JSON.parse(text);
-            } catch (parseError) {
-                console.error('[AI] JSON parse failed, trying to extract...');
-                console.error('[AI] Raw text:', text.substring(0, 500));
-                // Try extracting from markdown fences as fallback
-                const extracted = this.extractJSON(text);
-                parsed = JSON.parse(extracted);
-            }
-
-            console.log('[AI] Parsed JSON keys:', Object.keys(parsed));
-
-            // Validate with Zod
-            const validated = AIAnalysisSchema.parse(parsed);
-            console.log('[AI] ✅ Analysis validated successfully');
-            return validated;
-
-        } catch (error: any) {
-            console.error('[AI] ❌ Analysis failed:', error.message || error);
-
-            if (error?.message?.includes('API key')) {
-                console.error('[AI] CRITICAL: Gemini API Key is missing or invalid!');
-            }
-            if (error?.status === 404) {
-                console.error(`[AI] CRITICAL: Model "${process.env.GEMINI_MODEL}" not found. Check GEMINI_MODEL in .env`);
-            }
-            if (error?.issues) {
-                // Zod validation error
-                console.error('[AI] Zod validation errors:', JSON.stringify(error.issues, null, 2));
-            }
-
-            throw error; // Let the route handler deal with it
+            parsed = JSON.parse(text);
+        } catch {
+            parsed = JSON.parse(this.extractJSON(text));
         }
+
+        return AIAnalysisSchema.parse(parsed);
     }
 
-    /**
-     * Extracts JSON from text that may be wrapped in markdown code fences.
-     */
+    async transcribeAndAnalyzeAudio(audioBuffer: Buffer, mimeType: string): Promise<AudioTranscriptionResult> {
+        const base64Audio = audioBuffer.toString('base64');
+        const prompt = `Listen carefully to this meeting audio recording.
+1. Transcribe the entire recording into chronological speaker-diarized segments ("Speaker 1", "Speaker 2", etc., or actual names if speakers introduce themselves). Include approximate timestampOffset in seconds from the start of the audio.
+2. Analyze the meeting and produce the complete analysis object.
+
+Return ONLY valid JSON matching this exact schema:
+{
+  "segments": [
+    { "speaker": "Speaker 1", "text": "Spoken sentence(s)", "timestampOffset": 0 }
+  ],
+  "analysis": {
+    "summary": {
+      "executive": "2-3 sentence executive summary",
+      "detailed": "Detailed multi-paragraph summary",
+      "bulletPoints": ["Key point 1", "Key point 2"]
+    },
+    "actionItems": [
+      { "description": "Task", "assignee": "Name or null", "dueDate": "YYYY-MM-DD or null", "priority": "medium" }
+    ],
+    "decisions": [
+      { "description": "Decision", "consensus": "unanimous" }
+    ],
+    "topics": [
+      { "name": "Topic", "relevance": 0.85 }
+    ],
+    "sentiment": {
+      "score": 0.4,
+      "magnitude": 0.6,
+      "primaryEmotion": "positive"
+    },
+    "suggestedTitle": "Concise descriptive meeting title"
+  }
+}`;
+
+        const result = await this.model.generateContent([
+            prompt,
+            {
+                inlineData: {
+                    data: base64Audio,
+                    mimeType: mimeType || 'audio/webm',
+                }
+            }
+        ]);
+
+        const text = (await result.response).text();
+        let parsed: any;
+        try {
+            parsed = JSON.parse(text);
+        } catch {
+            parsed = JSON.parse(this.extractJSON(text));
+        }
+
+        return AudioTranscriptionSchema.parse(parsed);
+    }
+
+    async chatWithMeeting(params: {
+        title: string;
+        transcript: string;
+        summary?: SummaryResponse | null;
+        actionItems?: any[];
+        message: string;
+        history?: { role: 'user' | 'assistant'; content: string }[];
+    }): Promise<string> {
+        const { title, transcript, summary, actionItems, message, history = [] } = params;
+
+        const historyBlock = history.slice(-8)
+            .map((h) => `${h.role === 'user' ? 'User' : 'Assistant'}: ${h.content}`)
+            .join('\n');
+
+        const prompt = `You are a helpful AI Meeting Assistant answering questions about a specific meeting.
+Use ONLY the provided meeting context. If something was not discussed in the meeting, say so clearly. Keep answers concise, well-formatted in Markdown, and directly actionable.
+
+MEETING TITLE: ${title}
+
+${summary ? `EXECUTIVE SUMMARY:\n${summary.executive}\n` : ''}
+${actionItems?.length ? `ACTION ITEMS:\n${actionItems.map((a) => `- ${a.description} (Assignee: ${a.assignee || 'Unassigned'}, Status: ${a.status || 'pending'})`).join('\n')}\n` : ''}
+TRANSCRIPT:
+${transcript || 'No transcript available.'}
+
+${historyBlock ? `RECENT CONVERSATION:\n${historyBlock}\n` : ''}
+USER QUESTION:
+${message}`;
+
+        const result = await this.chatModel.generateContent(prompt);
+        return (await result.response).text();
+    }
+
     private extractJSON(text: string): string {
         const fenceMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/);
         if (fenceMatch && fenceMatch[1]) {
             return fenceMatch[1].trim();
         }
-        // Try finding a JSON object
         const jsonMatch = text.match(/\{[\s\S]*\}/);
         if (jsonMatch) {
             return jsonMatch[0];
@@ -221,10 +295,9 @@ IMPORTANT RULES:
 
     async generateQuickSummary(transcript: string): Promise<string> {
         try {
-            const prompt = `Summarize this meeting in 2-3 sentences: ${transcript}`;
-            const result = await this.model.generateContent(prompt);
-            const response = await result.response;
-            return response.text();
+            const prompt = `Summarize this meeting in 2-3 sentences:\n\n${transcript}`;
+            const result = await this.chatModel.generateContent(prompt);
+            return (await result.response).text();
         } catch (error) {
             console.error('Quick summary failed:', error);
             return 'Summary generation failed. Please try again.';
@@ -232,5 +305,4 @@ IMPORTANT RULES:
     }
 }
 
-// Export singleton instance
 export const aiService = new AIService();

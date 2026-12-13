@@ -17,7 +17,7 @@ interface ScheduleRule {
 
 class AutoSchedulerService {
     private rules: ScheduleRule[] = [];
-    private interval: NodeJS.Timeout | null = null;
+    private interval: ReturnType<typeof setInterval> | null = null;
 
     constructor() {
         this.loadRules();
@@ -160,6 +160,11 @@ class AutoSchedulerService {
 
     removeRule(id: string) {
         this.rules = this.rules.filter(r => r.id !== id);
+        this.saveRules();
+    }
+
+    toggleRule(id: string) {
+        this.rules = this.rules.map(r => r.id === id ? { ...r, enabled: !r.enabled } : r);
         this.saveRules();
     }
 

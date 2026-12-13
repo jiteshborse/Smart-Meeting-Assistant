@@ -17,7 +17,6 @@ import {
     SelectTrigger,
     SelectValue,
 } from '../ui/select';
-import { useOrganizationStore } from '../../stores/organizationStore';
 import { useToast } from '../ui/use-toast';
 import { Mail, Send, Loader2 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';

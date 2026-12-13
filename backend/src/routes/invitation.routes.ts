@@ -7,21 +7,14 @@ const router = Router();
 // Create invitation
 router.post('/invitations', async (req: Request, res: Response) => {
     try {
-        const authHeader = req.headers.authorization;
-        if (!authHeader) {
-            return res.status(401).json({ error: 'Unauthorized' });
-        }
+        const token = req.headers.authorization?.split(' ')[1];
+        if (!token) return res.status(401).json({ error: 'Unauthorized' });
 
-        const token = authHeader.split(' ')[1];
         const { data: { user }, error: userError } = await supabaseAdmin.auth.getUser(token);
-
-        if (userError || !user) {
-            return res.status(401).json({ error: 'Invalid token' });
-        }
+        if (userError || !user) return res.status(401).json({ error: 'Invalid token' });
 
         const { email, organizationId, role } = req.body;
 
-        // Check if user already in organization
         const { data: existingMember } = await supabaseAdmin
             .from('organization_members')
             .select('*')
@@ -33,7 +26,6 @@ router.post('/invitations', async (req: Request, res: Response) => {
             return res.status(403).json({ error: 'Insufficient permissions' });
         }
 
-        // Get organization name and inviter info
         const { data: org } = await supabaseAdmin
             .from('organizations')
             .select('name')
@@ -46,7 +38,6 @@ router.post('/invitations', async (req: Request, res: Response) => {
             .eq('id', user.id)
             .single();
 
-        // Create invitation
         const { token: inviteToken, expiresAt } = await invitationService.createInvitation({
             email,
             organizationId,
@@ -54,7 +45,6 @@ router.post('/invitations', async (req: Request, res: Response) => {
             invitedBy: user.id
         });
 
-        // Send email
         await invitationService.sendInvitationEmail(
             email,
             inviteToken,
@@ -62,62 +52,47 @@ router.post('/invitations', async (req: Request, res: Response) => {
             inviter?.full_name || inviter?.email || 'A team member'
         );
 
-        res.json({
+        return res.json({
             message: 'Invitation sent successfully',
+            inviteUrl: `${process.env.FRONTEND_URL || 'http://localhost:5173'}/invite/${inviteToken}`,
             expiresAt
         });
-
     } catch (error) {
         console.error('Error creating invitation:', error);
-        res.status(500).json({ error: 'Failed to send invitation' });
+        return res.status(500).json({ error: 'Failed to send invitation' });
     }
 });
 
 // Accept invitation
 router.post('/invitations/:token/accept', async (req: Request, res: Response) => {
     try {
-        const authHeader = req.headers.authorization;
-        if (!authHeader) {
-            return res.status(401).json({ error: 'Unauthorized' });
-        }
+        const token = req.headers.authorization?.split(' ')[1];
+        if (!token) return res.status(401).json({ error: 'Unauthorized' });
 
-        const token = authHeader.split(' ')[1];
         const { data: { user }, error: userError } = await supabaseAdmin.auth.getUser(token);
+        if (userError || !user) return res.status(401).json({ error: 'Invalid token' });
 
-        if (userError || !user) {
-            return res.status(401).json({ error: 'Invalid token' });
-        }
-
-        const invitationToken = req.params.token as string;
-
+        const invitationToken = String(req.params.token);
         await invitationService.acceptInvitation(invitationToken, user.id);
 
-        res.json({ message: 'Invitation accepted successfully' });
-
-    } catch (error) {
+        return res.json({ message: 'Invitation accepted successfully' });
+    } catch (error: any) {
         console.error('Error accepting invitation:', error);
-        res.status(500).json({ error: 'Failed to accept invitation' });
+        return res.status(400).json({ error: error?.message || 'Failed to accept invitation' });
     }
 });
 
 // Get pending invitations
 router.get('/organizations/:organizationId/invitations', async (req: Request, res: Response) => {
     try {
-        const authHeader = req.headers.authorization;
-        if (!authHeader) {
-            return res.status(401).json({ error: 'Unauthorized' });
-        }
+        const token = req.headers.authorization?.split(' ')[1];
+        if (!token) return res.status(401).json({ error: 'Unauthorized' });
 
-        const token = authHeader.split(' ')[1];
         const { data: { user }, error: userError } = await supabaseAdmin.auth.getUser(token);
+        if (userError || !user) return res.status(401).json({ error: 'Invalid token' });
 
-        if (userError || !user) {
-            return res.status(401).json({ error: 'Invalid token' });
-        }
+        const organizationId = String(req.params.organizationId);
 
-        const { organizationId } = req.params;
-
-        // Check permissions
         const { data: member } = await supabaseAdmin
             .from('organization_members')
             .select('role')
@@ -129,12 +104,43 @@ router.get('/organizations/:organizationId/invitations', async (req: Request, re
             return res.status(403).json({ error: 'Insufficient permissions' });
         }
 
-        const invitations = await invitationService.getPendingInvitations(organizationId as string);
-        res.json({ invitations });
-
+        const invitations = await invitationService.getPendingInvitations(organizationId);
+        return res.json({ invitations });
     } catch (error) {
         console.error('Error fetching invitations:', error);
-        res.status(500).json({ error: 'Failed to fetch invitations' });
+        return res.status(500).json({ error: 'Failed to fetch invitations' });
+    }
+});
+
+// Resend invitation
+router.post('/invitations/:invitationId/resend', async (req: Request, res: Response) => {
+    try {
+        const token = req.headers.authorization?.split(' ')[1];
+        if (!token) return res.status(401).json({ error: 'Unauthorized' });
+
+        const { data: { user }, error: userError } = await supabaseAdmin.auth.getUser(token);
+        if (userError || !user) return res.status(401).json({ error: 'Invalid token' });
+
+        await invitationService.resendInvitation(String(req.params.invitationId));
+        return res.json({ message: 'Invitation resent' });
+    } catch (error: any) {
+        return res.status(400).json({ error: error?.message || 'Failed to resend invitation' });
+    }
+});
+
+// Revoke invitation
+router.delete('/invitations/:invitationId', async (req: Request, res: Response) => {
+    try {
+        const token = req.headers.authorization?.split(' ')[1];
+        if (!token) return res.status(401).json({ error: 'Unauthorized' });
+
+        const { data: { user }, error: userError } = await supabaseAdmin.auth.getUser(token);
+        if (userError || !user) return res.status(401).json({ error: 'Invalid token' });
+
+        await invitationService.revokeInvitation(String(req.params.invitationId));
+        return res.json({ message: 'Invitation revoked' });
+    } catch (error: any) {
+        return res.status(400).json({ error: error?.message || 'Failed to revoke invitation' });
     }
 });
 

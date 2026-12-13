@@ -34,15 +34,18 @@ export const CalendarEvents: React.FC = () => {
     };
 
     const handleCreateMeeting = (event: any) => {
-        // Navigate to new meeting with event data pre-filled
+        // Navigate to new meeting with full event data pre-filled
         navigate('/meetings/new', {
             state: {
                 fromEvent: {
+                    id: event.id,
                     title: event.summary,
+                    summary: event.summary,
                     description: event.description,
                     startTime: event.start,
                     endTime: event.end,
-                    attendees: event.attendees
+                    attendees: event.attendees,
+                    hangoutLink: event.hangoutLink
                 }
             }
         });

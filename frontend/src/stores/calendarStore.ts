@@ -142,7 +142,18 @@ export const useCalendarStore = create<CalendarState>((set, get) => ({
                 }
             });
 
+            if (response.status === 401) {
+                const body = await response.json().catch(() => ({}));
+                if (body?.error === 'CALENDAR_DISCONNECTED') {
+                    // Token was revoked — backend already deleted the DB row
+                    set({ isConnected: false, connection: null, events: [], error: null });
+                    return;
+                }
+                throw new Error('Failed to fetch events');
+            }
+
             if (!response.ok) throw new Error('Failed to fetch events');
+
 
             const data = await response.json();
 

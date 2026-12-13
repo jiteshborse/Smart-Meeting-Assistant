@@ -21,7 +21,6 @@ import {
     SelectTrigger,
     SelectValue,
 } from '../ui/select';
-import { useCalendarStore } from '../../stores/calendarStore';
 import { useToast } from '../ui/use-toast';
 import {
     Calendar,
@@ -45,7 +44,6 @@ interface Template {
 }
 
 export const MeetingTemplates: React.FC = () => {
-    const { createEvent } = useCalendarStore();
     const { toast } = useToast();
 
     const [templates, setTemplates] = useState<Template[]>(() => {
@@ -69,7 +67,7 @@ export const MeetingTemplates: React.FC = () => {
 
     const saveTemplate = () => {
         const newTemplate: Template = {
-            id: editingTemplate?.id || Date.now().toString(),
+            id: editingTemplate?.id || crypto.randomUUID(),
             name: formData.name,
             description: formData.description,
             duration: formData.duration,
@@ -118,7 +116,7 @@ export const MeetingTemplates: React.FC = () => {
         });
     };
 
-    const useTemplate = (template: Template) => {
+    const applyTemplate = (template: Template) => {
         setSchedulingFromTemplate(template);
     };
 
@@ -238,7 +236,7 @@ export const MeetingTemplates: React.FC = () => {
                                     <Button
                                         className="w-full"
                                         size="sm"
-                                        onClick={() => useTemplate(template)}
+                                        onClick={() => applyTemplate(template)}
                                     >
                                         <Copy className="h-4 w-4 mr-2" />
                                         Use Template

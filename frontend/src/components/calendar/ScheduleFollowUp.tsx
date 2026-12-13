@@ -12,17 +12,9 @@ import {
     DialogHeader,
     DialogTitle,
 } from '../ui/dialog';
-import {
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
-} from '../ui/select';
 import { useCalendarStore } from '../../stores/calendarStore';
 import { useToast } from '../ui/use-toast';
-import { Calendar as CalendarIcon, Clock, Users, Video } from 'lucide-react';
-import { format } from 'date-fns';
+import { Clock, Users, Video } from 'lucide-react';
 
 interface ScheduleFollowUpProps {
     open: boolean;
@@ -106,7 +98,7 @@ export const ScheduleFollowUp: React.FC<ScheduleFollowUpProps> = ({
                 onOpenChange(false);
             }
 
-        } catch (error) {
+        } catch {
             toast({
                 title: 'Error',
                 description: 'Failed to create calendar event.',

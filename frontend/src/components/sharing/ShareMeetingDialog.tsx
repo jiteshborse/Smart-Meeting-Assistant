@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
     Dialog,
     DialogContent,
@@ -41,16 +41,42 @@ export const ShareMeetingDialog: React.FC<ShareMeetingDialogProps> = ({
 }) => {
     const [visibility, setVisibility] = useState(currentVisibility || 'private');
     const [sharedWith, setSharedWith] = useState<string[]>(currentSharedWith || []);
+    const [profileLabels, setProfileLabels] = useState<Record<string, string>>({});
     const [emailInput, setEmailInput] = useState('');
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [copied, setCopied] = useState(false);
     const { toast } = useToast();
 
+    useEffect(() => {
+        if (open) {
+            setVisibility(currentVisibility || 'private');
+            setSharedWith(currentSharedWith || []);
+        }
+    }, [open, currentVisibility, currentSharedWith]);
+
+    useEffect(() => {
+        const loadLabels = async () => {
+            if (sharedWith.length === 0) return;
+            const { data } = await supabase
+                .from('profiles')
+                .select('id, email, full_name')
+                .in('id', sharedWith);
+            if (data) {
+                const map: Record<string, string> = {};
+                data.forEach(p => {
+                    map[p.id] = p.full_name || p.email || p.id.substring(0, 8);
+                });
+                setProfileLabels(prev => ({ ...prev, ...map }));
+            }
+        };
+        loadLabels();
+    }, [sharedWith]);
+
     const handleAddUser = async () => {
         if (!emailInput.trim()) return;
 
         const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-        if (!emailRegex.test(emailInput)) {
+        if (!emailRegex.test(emailInput.trim())) {
             toast({
                 title: 'Error',
                 description: 'Please enter a valid email address',
@@ -59,10 +85,9 @@ export const ShareMeetingDialog: React.FC<ShareMeetingDialogProps> = ({
             return;
         }
 
-        // Look up the user by email
         const { data: profile } = await supabase
             .from('profiles')
-            .select('id')
+            .select('id, email, full_name')
             .eq('email', emailInput.trim())
             .single();
 
@@ -84,6 +109,10 @@ export const ShareMeetingDialog: React.FC<ShareMeetingDialogProps> = ({
             return;
         }
 
+        setProfileLabels(prev => ({
+            ...prev,
+            [profile.id]: profile.full_name || profile.email || emailInput.trim()
+        }));
         setSharedWith([...sharedWith, profile.id]);
         setEmailInput('');
     };
@@ -111,7 +140,7 @@ export const ShareMeetingDialog: React.FC<ShareMeetingDialogProps> = ({
             });
             onUpdate();
             onOpenChange(false);
-        } catch (error) {
+        } catch {
             toast({
                 title: 'Error',
                 description: 'Failed to update sharing settings',
@@ -122,24 +151,16 @@ export const ShareMeetingDialog: React.FC<ShareMeetingDialogProps> = ({
         }
     };
 
+    const shareUrl = `${window.location.origin}/meeting/${meetingId}`;
+
     const handleCopyLink = () => {
-        const url = `${window.location.origin}/meetings/${meetingId}`;
-        navigator.clipboard.writeText(url);
+        navigator.clipboard.writeText(shareUrl);
         setCopied(true);
         setTimeout(() => setCopied(false), 2000);
         toast({
             title: 'Link copied',
             description: 'Meeting link copied to clipboard'
         });
-    };
-
-    const getVisibilityIcon = (vis: string) => {
-        switch (vis) {
-            case 'public': return <Globe className="h-4 w-4" />;
-            case 'organization': return <Building2 className="h-4 w-4" />;
-            case 'team': return <Users className="h-4 w-4" />;
-            default: return <Lock className="h-4 w-4" />;
-        }
     };
 
     return (
@@ -153,7 +174,6 @@ export const ShareMeetingDialog: React.FC<ShareMeetingDialogProps> = ({
                 </DialogHeader>
 
                 <div className="space-y-4 py-4">
-                    {/* Visibility */}
                     <div className="space-y-2">
                         <Label>Visibility</Label>
                         <Select value={visibility} onValueChange={setVisibility}>
@@ -189,7 +209,6 @@ export const ShareMeetingDialog: React.FC<ShareMeetingDialogProps> = ({
                         </Select>
                     </div>
 
-                    {/* Share with specific users */}
                     {(visibility === 'team' || visibility === 'private') && (
                         <div className="space-y-2">
                             <Label>Share with users</Label>
@@ -213,9 +232,9 @@ export const ShareMeetingDialog: React.FC<ShareMeetingDialogProps> = ({
                             {sharedWith.length > 0 && (
                                 <div className="flex flex-wrap gap-2 mt-2">
                                     {sharedWith.map((userId) => (
-                                        <Badge key={userId} variant="secondary" className="flex items-center gap-1">
-                                            {userId.substring(0, 8)}...
-                                            <button onClick={() => handleRemoveUser(userId)}>
+                                        <Badge key={userId} variant="secondary" className="flex items-center gap-1.5">
+                                            <span>{profileLabels[userId] || `${userId.substring(0, 8)}...`}</span>
+                                            <button type="button" onClick={() => handleRemoveUser(userId)}>
                                                 <X className="h-3 w-3" />
                                             </button>
                                         </Badge>
@@ -225,31 +244,24 @@ export const ShareMeetingDialog: React.FC<ShareMeetingDialogProps> = ({
                         </div>
                     )}
 
-                    {/* Copy link */}
                     <div className="space-y-2">
                         <Label>Meeting Link</Label>
                         <div className="flex gap-2">
                             <Input
                                 readOnly
-                                value={`${window.location.origin}/meetings/${meetingId}`}
+                                value={shareUrl}
                                 className="text-sm"
                             />
                             <Button variant="outline" size="icon" onClick={handleCopyLink}>
                                 <Copy className="h-4 w-4" />
                             </Button>
                         </div>
-                        {copied && (
-                            <p className="text-xs text-green-600">Copied!</p>
-                        )}
+                        {copied && <p className="text-xs text-green-600">Copied!</p>}
                     </div>
                 </div>
 
                 <DialogFooter>
-                    <Button
-                        variant="outline"
-                        onClick={() => onOpenChange(false)}
-                        disabled={isSubmitting}
-                    >
+                    <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isSubmitting}>
                         Cancel
                     </Button>
                     <Button onClick={handleSave} disabled={isSubmitting}>

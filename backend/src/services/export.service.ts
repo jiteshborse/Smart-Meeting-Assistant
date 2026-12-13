@@ -1,10 +1,10 @@
 import { supabaseAdmin } from '../lib/supabase';
 import jsPDF from 'jspdf';
-import 'jspdf-autotable';
+import autoTable from 'jspdf-autotable';
 import { format } from 'date-fns';
 
 export interface ExportOptions {
-    format: 'pdf' | 'txt' | 'json';
+    format: 'pdf' | 'txt' | 'md' | 'json';
     includeTranscript: boolean;
     includeSummary: boolean;
     includeActionItems: boolean;
@@ -17,7 +17,6 @@ export class ExportService {
         userId: string,
         options: ExportOptions
     ): Promise<{ data: Buffer | string; contentType: string; filename: string }> {
-        // Get meeting data
         const { data: meeting, error } = await supabaseAdmin
             .from('meetings')
             .select('*')
@@ -28,14 +27,19 @@ export class ExportService {
             throw new Error('Meeting not found');
         }
 
-        // Fetch comments separately
+        if (meeting.user_id !== userId) {
+            const hasAccess = await this.checkAccess(meeting, userId);
+            if (!hasAccess) {
+                throw new Error('Access denied');
+            }
+        }
+
         const { data: comments } = await supabaseAdmin
             .from('comments')
             .select('*')
             .eq('meeting_id', meetingId)
             .order('created_at', { ascending: true });
 
-        // Fetch profiles for comment authors
         if (comments && comments.length > 0) {
             const userIds = [...new Set(comments.map(c => c.user_id))];
             const { data: profiles } = await supabaseAdmin
@@ -51,20 +55,13 @@ export class ExportService {
             meeting.comments = [];
         }
 
-        // Check access
-        if (meeting.user_id !== userId) {
-            // Check shared access
-            const hasAccess = await this.checkAccess(meeting, userId);
-            if (!hasAccess) {
-                throw new Error('Access denied');
-            }
-        }
-
         switch (options.format) {
             case 'pdf':
                 return this.generatePDF(meeting, options);
             case 'txt':
                 return this.generateText(meeting, options);
+            case 'md':
+                return this.generateMarkdown(meeting, options);
             case 'json':
                 return this.generateJSON(meeting, options);
             default:
@@ -72,65 +69,132 @@ export class ExportService {
         }
     }
 
+    private formatTopicLabel(topic: any): string {
+        if (typeof topic === 'string') return topic;
+        if (topic && typeof topic === 'object') {
+            const pct = typeof topic.relevance === 'number' ? ` (${Math.round(topic.relevance * 100)}%)` : '';
+            return `${topic.name || 'Topic'}${pct}`;
+        }
+        return String(topic);
+    }
+
+    private getResolvedActionItems(meeting: any): any[] {
+        if (Array.isArray(meeting.metadata?.action_items) && meeting.metadata.action_items.length > 0) {
+            return meeting.metadata.action_items;
+        }
+        const aiItems = meeting.metadata?.ai_analysis?.actionItems;
+        if (Array.isArray(aiItems)) {
+            return aiItems.map((item: any) => ({
+                description: item.description,
+                assignee: item.assignee || 'Unassigned',
+                due_date: item.dueDate || null,
+                priority: item.priority || 'medium',
+                status: 'pending',
+            }));
+        }
+        return [];
+    }
+
     private async generatePDF(meeting: any, options: ExportOptions) {
         const doc = new jsPDF();
         let yPos = 20;
+        const safeTitle = meeting.title || 'Untitled Meeting';
 
-        // Title
         doc.setFontSize(20);
-        doc.text(meeting.title, 20, yPos);
+        doc.text(safeTitle, 20, yPos);
         yPos += 10;
 
-        // Metadata
         doc.setFontSize(10);
         doc.setTextColor(100);
         doc.text(`Created: ${format(new Date(meeting.created_at), 'PPP')}`, 20, yPos);
         yPos += 5;
         if (meeting.duration) {
-            doc.text(`Duration: ${Math.floor(meeting.duration / 60)} minutes`, 20, yPos);
+            doc.text(`Duration: ${Math.floor(meeting.duration / 60)}m ${meeting.duration % 60}s`, 20, yPos);
             yPos += 5;
         }
-        yPos += 15;
+        yPos += 10;
 
-        // Summary (stored in metadata.ai_analysis)
         const aiAnalysis = meeting.metadata?.ai_analysis;
         if (options.includeSummary && aiAnalysis) {
             doc.setFontSize(14);
             doc.setTextColor(0);
-            doc.text('Summary', 20, yPos);
+            doc.text('AI Summary', 20, yPos);
             yPos += 8;
 
-            doc.setFontSize(11);
+            doc.setFontSize(10);
             doc.setTextColor(60);
 
-            // Executive summary
             const summary = aiAnalysis.summary;
             if (summary) {
-                const summaryText = typeof summary === 'string' ? summary : summary.executive || summary.detailed || '';
-                if (summaryText) {
+                const execText = typeof summary === 'string' ? summary : summary.executive || '';
+                if (execText) {
+                    doc.setFont('helvetica', 'bold');
                     doc.text('Executive Summary:', 20, yPos);
+                    doc.setFont('helvetica', 'normal');
                     yPos += 5;
-                    const lines = doc.splitTextToSize(summaryText, 170);
+                    const lines = doc.splitTextToSize(execText, 170);
                     doc.text(lines, 20, yPos);
                     yPos += lines.length * 5 + 5;
                 }
+                if (Array.isArray(summary.bulletPoints) && summary.bulletPoints.length > 0) {
+                    doc.setFont('helvetica', 'bold');
+                    doc.text('Key Takeaways:', 20, yPos);
+                    doc.setFont('helvetica', 'normal');
+                    yPos += 5;
+                    summary.bulletPoints.forEach((pt: string) => {
+                        const lines = doc.splitTextToSize(`• ${pt}`, 165);
+                        if (yPos + lines.length * 5 > 275) {
+                            doc.addPage();
+                            yPos = 20;
+                        }
+                        doc.text(lines, 25, yPos);
+                        yPos += lines.length * 5 + 2;
+                    });
+                    yPos += 3;
+                }
             }
 
-            // Key topics
-            if (aiAnalysis.topics) {
+            if (Array.isArray(aiAnalysis.topics) && aiAnalysis.topics.length > 0) {
+                if (yPos > 260) {
+                    doc.addPage();
+                    yPos = 20;
+                }
+                doc.setFont('helvetica', 'bold');
                 doc.text('Key Topics:', 20, yPos);
+                doc.setFont('helvetica', 'normal');
                 yPos += 5;
-                aiAnalysis.topics.forEach((topic: string) => {
-                    doc.text('• ' + topic, 25, yPos);
+                aiAnalysis.topics.forEach((topic: any) => {
+                    doc.text(`• ${this.formatTopicLabel(topic)}`, 25, yPos);
                     yPos += 5;
+                });
+                yPos += 5;
+            }
+
+            if (Array.isArray(aiAnalysis.decisions) && aiAnalysis.decisions.length > 0) {
+                if (yPos > 260) {
+                    doc.addPage();
+                    yPos = 20;
+                }
+                doc.setFont('helvetica', 'bold');
+                doc.text('Key Decisions:', 20, yPos);
+                doc.setFont('helvetica', 'normal');
+                yPos += 5;
+                aiAnalysis.decisions.forEach((dec: any) => {
+                    const lines = doc.splitTextToSize(`• ${dec.description} (${dec.consensus})`, 165);
+                    if (yPos + lines.length * 5 > 275) {
+                        doc.addPage();
+                        yPos = 20;
+                    }
+                    doc.text(lines, 25, yPos);
+                    yPos += lines.length * 5 + 2;
                 });
                 yPos += 5;
             }
         }
 
-        // Action Items
-        if (options.includeActionItems && meeting.metadata?.action_items) {
-            if (yPos > 250) {
+        const actionItems = this.getResolvedActionItems(meeting);
+        if (options.includeActionItems && actionItems.length > 0) {
+            if (yPos > 240) {
                 doc.addPage();
                 yPos = 20;
             }
@@ -138,29 +202,26 @@ export class ExportService {
             doc.setFontSize(14);
             doc.setTextColor(0);
             doc.text('Action Items', 20, yPos);
-            yPos += 8;
+            yPos += 6;
 
-            const actionItems = meeting.metadata.action_items.map((item: any) => [
-                item.description,
-                item.assignee || 'Unassigned',
-                item.priority,
-                item.status
-            ]);
-
-            (doc as any).autoTable({
+            autoTable(doc, {
                 startY: yPos,
                 head: [['Description', 'Assignee', 'Priority', 'Status']],
-                body: actionItems,
+                body: actionItems.map((item: any) => [
+                    item.description,
+                    item.assignee || 'Unassigned',
+                    item.priority || 'medium',
+                    item.status || 'pending'
+                ]),
                 theme: 'striped',
-                headStyles: { fillColor: [59, 130, 246] }
+                headStyles: { fillColor: [79, 70, 229] }
             });
 
-            yPos = (doc as any).lastAutoTable.finalY + 10;
+            yPos = ((doc as any).lastAutoTable?.finalY || yPos) + 10;
         }
 
-        // Transcript
-        if (options.includeTranscript && meeting.metadata?.transcript) {
-            if (yPos > 250) {
+        if (options.includeTranscript && Array.isArray(meeting.metadata?.transcript) && meeting.metadata.transcript.length > 0) {
+            if (yPos > 240) {
                 doc.addPage();
                 yPos = 20;
             }
@@ -174,24 +235,18 @@ export class ExportService {
             doc.setTextColor(60);
 
             meeting.metadata.transcript.forEach((segment: any) => {
-                const lines = doc.splitTextToSize(
-                    `[${segment.speaker}] ${segment.text}`,
-                    170
-                );
-
+                const lines = doc.splitTextToSize(`[${segment.speaker || 'Speaker'}] ${segment.text}`, 170);
                 if (yPos + lines.length * 5 > 280) {
                     doc.addPage();
                     yPos = 20;
                 }
-
                 doc.text(lines, 20, yPos);
                 yPos += lines.length * 5 + 2;
             });
         }
 
-        // Comments
         if (options.includeComments && meeting.comments?.length > 0) {
-            if (yPos > 250) {
+            if (yPos > 240) {
                 doc.addPage();
                 yPos = 20;
             }
@@ -207,74 +262,83 @@ export class ExportService {
             meeting.comments.forEach((comment: any) => {
                 const user = comment.user?.full_name || comment.user?.email || 'Unknown';
                 const date = format(new Date(comment.created_at), 'MMM d, yyyy');
-                const lines = doc.splitTextToSize(
-                    `${user} (${date}): ${comment.content}`,
-                    170
-                );
-
+                const lines = doc.splitTextToSize(`${user} (${date}): ${comment.content}`, 170);
                 if (yPos + lines.length * 5 > 280) {
                     doc.addPage();
                     yPos = 20;
                 }
-
                 doc.text(lines, 20, yPos);
                 yPos += lines.length * 5 + 2;
             });
         }
 
-        // Return PDF
         return {
             data: Buffer.from(doc.output('arraybuffer')),
             contentType: 'application/pdf',
-            filename: `${meeting.title.replace(/[^a-z0-9]/gi, '_')}.pdf`
+            filename: `${safeTitle.replace(/[^a-z0-9]/gi, '_')}.pdf`
         };
     }
 
     private async generateText(meeting: any, options: ExportOptions) {
-        let text = `# ${meeting.title}\n\n`;
+        const safeTitle = meeting.title || 'Untitled Meeting';
+        let text = `${safeTitle}\n${'='.repeat(safeTitle.length)}\n\n`;
         text += `Created: ${format(new Date(meeting.created_at), 'PPP')}\n`;
         if (meeting.duration) {
-            text += `Duration: ${Math.floor(meeting.duration / 60)} minutes\n`;
+            text += `Duration: ${Math.floor(meeting.duration / 60)}m ${meeting.duration % 60}s\n`;
         }
         text += '\n';
 
         const aiAnalysis = meeting.metadata?.ai_analysis;
         if (options.includeSummary && aiAnalysis) {
-            text += '## Summary\n\n';
+            text += 'SUMMARY\n-------\n';
             const summary = aiAnalysis.summary;
             if (summary) {
                 const summaryText = typeof summary === 'string' ? summary : summary.executive || summary.detailed || '';
                 if (summaryText) text += `${summaryText}\n\n`;
+                if (Array.isArray(summary.bulletPoints) && summary.bulletPoints.length > 0) {
+                    text += 'Key Points:\n';
+                    summary.bulletPoints.forEach((p: string) => {
+                        text += `• ${p}\n`;
+                    });
+                    text += '\n';
+                }
             }
-            if (aiAnalysis.topics) {
+            if (Array.isArray(aiAnalysis.topics) && aiAnalysis.topics.length > 0) {
                 text += 'Key Topics:\n';
-                aiAnalysis.topics.forEach((topic: string) => {
-                    text += `• ${topic}\n`;
+                aiAnalysis.topics.forEach((topic: any) => {
+                    text += `• ${this.formatTopicLabel(topic)}\n`;
+                });
+                text += '\n';
+            }
+            if (Array.isArray(aiAnalysis.decisions) && aiAnalysis.decisions.length > 0) {
+                text += 'Decisions:\n';
+                aiAnalysis.decisions.forEach((dec: any) => {
+                    text += `• ${dec.description} [${dec.consensus}]\n`;
                 });
                 text += '\n';
             }
         }
 
-        if (options.includeActionItems && meeting.metadata?.action_items) {
-            text += '## Action Items\n\n';
-            meeting.metadata.action_items.forEach((item: any) => {
-                text += `• ${item.description}\n`;
-                text += `  Assignee: ${item.assignee || 'Unassigned'}\n`;
-                text += `  Priority: ${item.priority}\n`;
-                text += `  Status: ${item.status}\n\n`;
+        const actionItems = this.getResolvedActionItems(meeting);
+        if (options.includeActionItems && actionItems.length > 0) {
+            text += 'ACTION ITEMS\n------------\n';
+            actionItems.forEach((item: any) => {
+                text += `• [${item.status || 'pending'}] ${item.description}\n`;
+                text += `  Assignee: ${item.assignee || 'Unassigned'} | Priority: ${item.priority || 'medium'}\n`;
             });
+            text += '\n';
         }
 
-        if (options.includeTranscript && meeting.metadata?.transcript) {
-            text += '## Transcript\n\n';
+        if (options.includeTranscript && Array.isArray(meeting.metadata?.transcript)) {
+            text += 'TRANSCRIPT\n----------\n';
             meeting.metadata.transcript.forEach((segment: any) => {
-                text += `[${segment.speaker}] ${segment.text}\n`;
+                text += `[${segment.speaker || 'Speaker'}] ${segment.text}\n`;
             });
             text += '\n';
         }
 
         if (options.includeComments && meeting.comments?.length > 0) {
-            text += '## Comments\n\n';
+            text += 'COMMENTS\n--------\n';
             meeting.comments.forEach((comment: any) => {
                 const user = comment.user?.full_name || comment.user?.email || 'Unknown';
                 const date = format(new Date(comment.created_at), 'MMM d, yyyy');
@@ -285,14 +349,76 @@ export class ExportService {
         return {
             data: text,
             contentType: 'text/plain',
-            filename: `${meeting.title.replace(/[^a-z0-9]/gi, '_')}.txt`
+            filename: `${safeTitle.replace(/[^a-z0-9]/gi, '_')}.txt`
+        };
+    }
+
+    private async generateMarkdown(meeting: any, options: ExportOptions) {
+        const safeTitle = meeting.title || 'Untitled Meeting';
+        let md = `# ${safeTitle}\n\n`;
+        md += `- **Date:** ${format(new Date(meeting.created_at), 'PPP')}\n`;
+        if (meeting.duration) {
+            md += `- **Duration:** ${Math.floor(meeting.duration / 60)}m ${meeting.duration % 60}s\n`;
+        }
+        md += `- **Status:** ${meeting.status}\n\n`;
+
+        const aiAnalysis = meeting.metadata?.ai_analysis;
+        if (options.includeSummary && aiAnalysis) {
+            md += `## Summary\n\n`;
+            const summary = aiAnalysis.summary;
+            if (summary) {
+                if (summary.executive) md += `### Executive Summary\n${summary.executive}\n\n`;
+                if (summary.detailed) md += `### Detailed Notes\n${summary.detailed}\n\n`;
+                if (Array.isArray(summary.bulletPoints) && summary.bulletPoints.length > 0) {
+                    md += `### Key Takeaways\n${summary.bulletPoints.map((p: string) => `- ${p}`).join('\n')}\n\n`;
+                }
+            }
+            if (Array.isArray(aiAnalysis.topics) && aiAnalysis.topics.length > 0) {
+                md += `### Topics\n${aiAnalysis.topics.map((t: any) => `- ${this.formatTopicLabel(t)}`).join('\n')}\n\n`;
+            }
+            if (Array.isArray(aiAnalysis.decisions) && aiAnalysis.decisions.length > 0) {
+                md += `### Decisions\n${aiAnalysis.decisions.map((d: any) => `- **${d.consensus}**: ${d.description}`).join('\n')}\n\n`;
+            }
+        }
+
+        const actionItems = this.getResolvedActionItems(meeting);
+        if (options.includeActionItems && actionItems.length > 0) {
+            md += `## Action Items\n\n`;
+            actionItems.forEach((item: any) => {
+                const check = item.status === 'completed' ? 'x' : ' ';
+                md += `- [${check}] ${item.description} *(Assignee: ${item.assignee || 'Unassigned'}, Priority: ${item.priority || 'medium'})*\n`;
+            });
+            md += '\n';
+        }
+
+        if (options.includeTranscript && Array.isArray(meeting.metadata?.transcript)) {
+            md += `## Transcript\n\n`;
+            meeting.metadata.transcript.forEach((segment: any) => {
+                md += `**${segment.speaker || 'Speaker'}:** ${segment.text}\n\n`;
+            });
+        }
+
+        if (options.includeComments && meeting.comments?.length > 0) {
+            md += `## Comments\n\n`;
+            meeting.comments.forEach((comment: any) => {
+                const user = comment.user?.full_name || comment.user?.email || 'Unknown';
+                const date = format(new Date(comment.created_at), 'MMM d, yyyy');
+                md += `> **${user}** (${date}): ${comment.content}\n\n`;
+            });
+        }
+
+        return {
+            data: md,
+            contentType: 'text/markdown',
+            filename: `${safeTitle.replace(/[^a-z0-9]/gi, '_')}.md`
         };
     }
 
     private async generateJSON(meeting: any, options: ExportOptions) {
+        const safeTitle = meeting.title || 'Untitled Meeting';
         const exportData: any = {
             id: meeting.id,
-            title: meeting.title,
+            title: safeTitle,
             created_at: meeting.created_at,
             duration: meeting.duration,
             status: meeting.status
@@ -301,10 +427,12 @@ export class ExportService {
         if (options.includeSummary) {
             exportData.summary = meeting.metadata?.ai_analysis?.summary || null;
             exportData.topics = meeting.metadata?.ai_analysis?.topics || [];
+            exportData.decisions = meeting.metadata?.ai_analysis?.decisions || [];
+            exportData.sentiment = meeting.metadata?.ai_analysis?.sentiment || null;
         }
 
         if (options.includeActionItems) {
-            exportData.actionItems = meeting.metadata?.action_items || [];
+            exportData.actionItems = this.getResolvedActionItems(meeting);
         }
 
         if (options.includeTranscript) {
@@ -322,7 +450,7 @@ export class ExportService {
         return {
             data: JSON.stringify(exportData, null, 2),
             contentType: 'application/json',
-            filename: `${meeting.title.replace(/[^a-z0-9]/gi, '_')}.json`
+            filename: `${safeTitle.replace(/[^a-z0-9]/gi, '_')}.json`
         };
     }
 
@@ -339,11 +467,15 @@ export class ExportService {
             return !!data;
         }
 
-        if (meeting.visibility === 'team' && meeting.shared_with) {
-            return meeting.shared_with.includes(userId) ||
-                meeting.shared_with.some((id: string) =>
-                    id.startsWith('team:') && this.userInTeam(userId, id.replace('team:', ''))
-                );
+        if (Array.isArray(meeting.shared_with)) {
+            if (meeting.shared_with.includes(userId)) return true;
+            for (const entry of meeting.shared_with) {
+                if (typeof entry === 'string' && entry.startsWith('team:')) {
+                    if (await this.userInTeam(userId, entry.replace('team:', ''))) {
+                        return true;
+                    }
+                }
+            }
         }
 
         return false;

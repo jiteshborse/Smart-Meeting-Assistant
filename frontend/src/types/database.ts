@@ -63,7 +63,7 @@ export interface Meeting {
     title: string;
     date?: string;
     duration?: number;
-    status: 'scheduled' | 'pending' | 'processing' | 'completed' | 'failed';
+    status: 'scheduled' | 'recording' | 'pending' | 'processing' | 'completed' | 'failed';
     created_at: string;
     metadata?: MeetingMetadata;
     organization_id?: string;

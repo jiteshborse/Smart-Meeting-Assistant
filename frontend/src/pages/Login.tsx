@@ -21,6 +21,12 @@ export default function Login() {
         e.preventDefault();
         try {
             await signIn(email, password);
+            const pendingInvite = localStorage.getItem('pendingInvite');
+            if (pendingInvite) {
+                localStorage.removeItem('pendingInvite');
+                navigate(`/invite/${pendingInvite}`);
+                return;
+            }
             navigate('/');
         } catch (error: any) {
             toast({

@@ -38,3 +38,16 @@ using (
   auth.role() = 'authenticated' AND
   (storage.foldername(name))[1] = auth.uid()::text
 );
+
+-- Create 'exports' bucket for background export downloads
+insert into storage.buckets (id, name, public)
+values ('exports', 'exports', false)
+on conflict (id) do nothing;
+
+create policy "Users can view their own exports"
+on storage.objects for select
+using (
+  bucket_id = 'exports' AND
+  auth.role() = 'authenticated' AND
+  (storage.foldername(name))[2] = auth.uid()::text
+);

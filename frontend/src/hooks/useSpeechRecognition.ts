@@ -74,7 +74,7 @@ export const useSpeechRecognition = (): UseSpeechRecognitionReturn => {
 
         recognition.continuous = true;
         recognition.interimResults = true;
-        recognition.lang = 'en-US';
+        recognition.lang = localStorage.getItem('sma-speech-lang') || 'en-US';
         recognition.maxAlternatives = 1;
 
         recognition.onstart = () => {
@@ -107,7 +107,6 @@ export const useSpeechRecognition = (): UseSpeechRecognitionReturn => {
                 const result = event.results[i];
                 console.log('Result:', result[0].transcript, 'isFinal:', result.isFinal);
                 const transcript = result[0].transcript;
-                const confidence = result[0].confidence;
 
                 if (result.isFinal) {
                     // Simple speaker change detection (based on pauses - this is basic)

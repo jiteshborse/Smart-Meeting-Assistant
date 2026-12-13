@@ -11,6 +11,7 @@ interface MeetingDB extends DBSchema {
             createdAt: number;
             synced: boolean;
         };
+        indexes: { synced: number; createdAt: number };
     };
     pendingUploads: {
         key: string;
